@@ -1,0 +1,112 @@
+name: Build
+
+on:
+  push:
+    branches-ignore:
+      - 'dependabot/**'
+    paths-ignore: &ignored-paths
+      - 'contrib/**'
+      - 'doc/**'
+      - '*.txt'
+      - '*.md'
+      - 'src/*.txt'
+      - '.gitlab-ci.yml'
+      - '.gitlab-ci/**'
+      - 'appveyor.yml'
+      - '.tgitconfig'
+      - '.mailmap'
+      - '.gitignore'
+      - '**/.editorconfig'
+      - '**/.clang.format'
+  pull_request:
+    paths-ignore: *ignored-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.configuration }} | ${{ matrix.platform }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [Win32, x64]
+        configuration: [Debug, Release]
+        include:
+          - platform: Win32
+            outdir: ''
+          - platform: x64
+            outdir: '64'
+    env:
+      MSBUILD_ARGS: /m /verbosity:minimal /p:Configuration=${{ matrix.configuration }} /p:Platform=${{ matrix.platform }}
+      BIN_DIR: bin\${{ matrix.configuration }}${{ matrix.outdir }}\bin
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Git version
+        run: git version
+
+      - name: Fetch submodules required for unit tests
+        run: git submodule update --init --depth 1 -- ext/googletest ext/libgit2 ext/simpleini ext/tgit ext/zlib ext/pcre2 ext/json
+
+      - name: Apply libgit2 patches
+        working-directory: ext/libgit2
+        run: |
+          for %%G in (..\libgit2-*.patch) do (
+            type %%G | git -c user.email=dummy@example.com -c user.name="Dummy Name" am || exit /b 1
+          )
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build unit tests
+        run: msbuild "src\TortoiseGit.sln" /t:"test\UnitTests" %MSBUILD_ARGS%
+
+      - name: Run unit tests
+        run: |
+          set "PATH=C:\Program Files\Git\mingw64\bin;%PATH%"
+          %BIN_DIR%\tests.exe
+
+      - name: Build setup helpers
+        if: matrix.configuration == 'Release'
+        run: |
+          set TARGETS=/t:"GitWCRev" /t:"GitWCRevCom" /t:"TortoiseGitSetup\CustomActions" /t:"TortoiseGitSetup\RestartExplorer" /t:"ext\Crash-Server\CrashServerSDK\CrashHandler" /t:"ext\Crash-Server\CrashServerSDK\SendRpt"
+          if "${{ matrix.platform }}"=="x64" set TARGETS=%TARGETS% /t:"TortoiseGitSetup\CustomActions11"
+          msbuild "src\TortoiseGit.sln" %TARGETS% %MSBUILD_ARGS%
+
+      - name: Fetch remaining submodules
+        if: matrix.configuration == 'Release'
+        run: git submodule update --init --depth 1 -- ext/apr ext/apr-util ext/editorconfig ext/lexilla ext/OGDF ext/hunspell ext/Detours
+
+      - name: Build applications
+        if: matrix.configuration == 'Release'
+        run: msbuild "src\TortoiseGit.sln" /t:"TGitCache" /t:"TortoiseGitBlame" /t:"TortoiseGitIDiff" /t:"TortoiseGitMerge" /t:"TortoiseGitPlink" /t:"TortoiseGitProc" /t:"TortoiseGitStub" /t:"TortoiseGitUDiff" /t:"TortoiseShell" /t:"SshAskPass" /t:"tgittouch" /t:"GitWCRev" /t:"GitWCRevCom" %MSBUILD_ARGS%
+
+      - name: Check for missing pot entries
+        if: matrix.configuration == 'Release' && matrix.platform == 'x64'
+        run: |
+          msbuild "src\TortoiseGit.sln" /m /verbosity:minimal /p:Configuration=TortoisePot-${{ matrix.configuration }} /p:Platform=${{ matrix.platform }} || exit /b 1
+          git status
+          git diff-index --quiet HEAD -- Languages/Tortoise.pot
+
+      - name: Upload binaries
+        if: matrix.configuration == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TortoiseGit-${{ matrix.configuration }}-${{ matrix.platform }}
+          path: |
+            ${{ env.BIN_DIR }}\*.exe
+            ${{ env.BIN_DIR }}\*.dll
+            ${{ env.BIN_DIR }}\*.pdb
+          if-no-files-found: warn
