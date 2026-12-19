@@ -138,3 +138,122 @@ jobs:
             ${{ env.BIN_DIR }}\*.dll
             ${{ env.BIN_DIR }}\*.pdb
           if-no-files-found: warn
+
+  docs:
+    name: Documentation
+    # the installer is built on pushes (branches and tags) and manual runs, but not for pull requests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # same environment as the doc job in .gitlab-ci.yml
+    container: ubuntu:jammy
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qq --no-install-recommends -y xsltproc docbook-xsl nant python3 git ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build HTML documentation
+        working-directory: doc
+        run: |
+          cp doc.build.user.linux.templ doc.build.user
+          nant
+
+      - name: Upload documentation
+        uses: actions/upload-artifact@v7
+        with:
+          name: doc-output
+          path: |
+            doc/output/TortoiseGit_en
+            doc/output/TortoiseMerge_en
+          if-no-files-found: error
+
+  installer:
+    name: Installer
+    needs: docs
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      # The Windows 11 context menu extension requires a code signing certificate, so it is disabled.
+      MSBUILD_ARGS: /m /verbosity:minimal /p:Configuration=Release /p:BuildWindows11ContextmenuExtension=0 "/p:WixTargetsPath=C:\Program Files (x86)\MSBuild\Microsoft\WiX\v3.x\Wix.targets"
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # the full history including the tags is needed for git describe
+          fetch-depth: 0
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $version = git describe --tags --always --abbrev=9
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" | Tee-Object -Append -FilePath $env:GITHUB_OUTPUT
+
+      - name: Fetch all submodules
+        # retry: fetching from the submodule hosts sometimes times out
+        run: |
+          for /L %%i in (1,1,3) do (
+            git submodule update --init --depth 1 && exit /b 0
+            echo Attempt %%i failed, retrying in 30 seconds...
+            powershell -NoProfile -Command Start-Sleep -Seconds 30
+          )
+          exit /b 1
+
+      - name: Apply libgit2 patches
+        working-directory: ext/libgit2
+        run: |
+          for %%G in (..\libgit2-*.patch) do (
+            type %%G | git -c user.email=dummy@example.com -c user.name="Dummy Name" am || exit /b 1
+          )
+
+      - name: Download PuTTY binaries
+        run: ext\putty\download.bat
+
+      - name: Download documentation
+        uses: actions/download-artifact@v8
+        with:
+          name: doc-output
+          path: doc/output
+
+      - name: Install WiX Toolset v3
+        shell: pwsh
+        run: |
+          $targets = "${env:ProgramFiles(x86)}\MSBuild\Microsoft\WiX\v3.x\Wix.targets"
+          if (-not (Test-Path $targets)) {
+            choco install wixtoolset --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path $targets)) { Write-Error "Wix.targets not found: $targets"; exit 1 }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      # Win32 has to be built first: the x64 installer also contains the 32-bit binaries.
+      - name: Build Win32 (including installer)
+        run: msbuild "src\TortoiseGit.sln" /p:Platform=Win32 %MSBUILD_ARGS%
+
+      - name: Build x64 (including installer)
+        run: msbuild "src\TortoiseGit.sln" /p:Platform=x64 %MSBUILD_ARGS%
+
+      - name: Add version and platform to the file names
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          (Get-ChildItem bin\setup\*\*.msi) | Rename-Item -NewName { "$($_.BaseName)-$env:VERSION-$($_.Directory.Name).msi" }
+          Get-ChildItem bin\setup\*\*.msi | ForEach-Object FullName
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v7
+        with:
+          name: TortoiseGit-installer-${{ steps.version.outputs.version }}
+          path: bin/setup/*/*.msi
+          if-no-files-found: error
