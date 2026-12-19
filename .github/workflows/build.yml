@@ -4,7 +4,7 @@ on:
   push:
     branches-ignore:
       - 'dependabot/**'
-    # tag pushes build the installer (path filters are not evaluated for tags)
+    # path filters are not evaluated for tags
     tags:
       - '*'
     paths-ignore: &ignored-paths
@@ -135,8 +135,8 @@ jobs:
 
   docs:
     name: Documentation
-    # the installer is only built on manual runs and tag pushes
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    # the installer is built on pushes (branches and tags) and manual runs, but not for pull requests
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # same environment as the doc job in .gitlab-ci.yml (nant is not available on newer releases)
     container: ubuntu:jammy
@@ -196,6 +196,10 @@ jobs:
           for %%G in (..\libgit2-*.patch) do (
             type %%G | git -c user.email=dummy@example.com -c user.name="Dummy Name" am || exit /b 1
           )
+
+      # StructureFragment.wxi refers to the en_GB dictionary as ..\..\..\ext\spell, i.e., outside of the repository
+      - name: Provide en_GB dictionary for the installer
+        run: xcopy /I /Y ext\spell\en\en_GB.* ..\ext\spell\en\
 
       - name: Download PuTTY binaries
         run: ext\putty\download.bat
