@@ -4,6 +4,9 @@ on:
   push:
     branches-ignore:
       - 'dependabot/**'
+    # tag pushes build the installer (path filters are not evaluated for tags)
+    tags:
+      - '*'
     paths-ignore: &ignored-paths
       - 'contrib/**'
       - 'doc/**'
@@ -110,3 +113,96 @@ jobs:
             ${{ env.BIN_DIR }}\*.dll
             ${{ env.BIN_DIR }}\*.pdb
           if-no-files-found: warn
+
+  docs:
+    name: Documentation
+    # the installer is only built on manual runs and tag pushes
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    # same environment as the doc job in .gitlab-ci.yml (nant is not available on newer releases)
+    container: ubuntu:jammy
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qq --no-install-recommends -y xsltproc docbook-xsl nant python3 git ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build HTML documentation
+        working-directory: doc
+        run: |
+          cp doc.build.user.linux.templ doc.build.user
+          nant
+
+      - name: Upload documentation
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc-output
+          path: |
+            doc/output/TortoiseGit_en
+            doc/output/TortoiseMerge_en
+          if-no-files-found: error
+
+  installer:
+    name: Installer
+    needs: docs
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      # The Windows 11 context menu extension requires a code signing certificate, so it is disabled.
+      MSBUILD_ARGS: /m /verbosity:minimal /p:Configuration=Release /p:BuildWindows11ContextmenuExtension=0 "/p:WixTargetsPath=C:\Program Files (x86)\MSBuild\Microsoft\WiX\v3.x\Wix.targets"
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch all submodules
+        run: git submodule update --init --depth 1
+
+      - name: Apply libgit2 patches
+        working-directory: ext/libgit2
+        run: |
+          for %%G in (..\libgit2-*.patch) do (
+            type %%G | git -c user.email=dummy@example.com -c user.name="Dummy Name" am || exit /b 1
+          )
+
+      - name: Download PuTTY binaries
+        run: ext\putty\download.bat
+
+      - name: Download documentation
+        uses: actions/download-artifact@v4
+        with:
+          name: doc-output
+          path: doc/output
+
+      - name: Install WiX Toolset v3
+        shell: pwsh
+        run: |
+          $targets = "${env:ProgramFiles(x86)}\MSBuild\Microsoft\WiX\v3.x\Wix.targets"
+          if (-not (Test-Path $targets)) {
+            choco install wixtoolset --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path $targets)) { Write-Error "Wix.targets not found: $targets"; exit 1 }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # Win32 has to be built first: the x64 installer also contains the 32-bit binaries.
+      - name: Build Win32 (including installer)
+        run: msbuild "src\TortoiseGit.sln" /p:Platform=Win32 %MSBUILD_ARGS%
+
+      - name: Build x64 (including installer)
+        run: msbuild "src\TortoiseGit.sln" /p:Platform=x64 %MSBUILD_ARGS%
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: TortoiseGit-installer
+          path: bin/setup/*/*.msi
+          if-no-files-found: error
