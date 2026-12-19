@@ -55,7 +55,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Git version
         run: git version
@@ -78,7 +78,7 @@ jobs:
           )
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
       - name: Build unit tests
         run: msbuild "src\TortoiseGit.sln" /t:"test\UnitTests" %MSBUILD_ARGS%
@@ -124,7 +124,7 @@ jobs:
 
       - name: Upload binaries
         if: matrix.configuration == 'Release'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: TortoiseGit-${{ matrix.configuration }}-${{ matrix.platform }}
           path: |
@@ -147,7 +147,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -qq --no-install-recommends -y xsltproc docbook-xsl nant python3 git ca-certificates
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build HTML documentation
         working-directory: doc
@@ -156,7 +156,7 @@ jobs:
           nant
 
       - name: Upload documentation
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: doc-output
           path: |
@@ -178,7 +178,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Fetch all submodules
         # retry: fetching from the submodule hosts sometimes times out
@@ -201,7 +201,7 @@ jobs:
         run: ext\putty\download.bat
 
       - name: Download documentation
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: doc-output
           path: doc/output
@@ -217,7 +217,7 @@ jobs:
           if (-not (Test-Path $targets)) { Write-Error "Wix.targets not found: $targets"; exit 1 }
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
       # Win32 has to be built first: the x64 installer also contains the 32-bit binaries.
       - name: Build Win32 (including installer)
@@ -227,7 +227,7 @@ jobs:
         run: msbuild "src\TortoiseGit.sln" /p:Platform=x64 %MSBUILD_ARGS%
 
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: TortoiseGit-installer
           path: bin/setup/*/*.msi
