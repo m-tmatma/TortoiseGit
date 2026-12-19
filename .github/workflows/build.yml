@@ -77,6 +77,11 @@ jobs:
         run: msbuild "src\TortoiseGit.sln" /t:"test\UnitTests" %MSBUILD_ARGS%
 
       - name: Run unit tests
+        env:
+          # The default TEMP on GitHub runners is an 8.3 short path (C:\Users\RUNNER~1\...),
+          # while git writes long paths into worktree files, which breaks the AdminDirMap test.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           set "PATH=C:\Program Files\Git\mingw64\bin;%PATH%"
           %BIN_DIR%\tests.exe
